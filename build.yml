@@ -1,0 +1,170 @@
+name: Build APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/setup-java@v4
+        with: { distribution: 'temurin', java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - run: yes | sdkmanager --licenses
+      - name: Create files
+        run: |
+          mkdir -p www .github/workflows
+          cat > package.json <<'EOF'
+          {"name":"nexus","version":"1.0.0","private":true,"dependencies":{"@capacitor/core":"^6.0.0","@capacitor/android":"^6.0.0","@capacitor/cli":"^6.0.0"}}
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          {"appId":"com.nexus.messenger","appName":"Nexus","webDir":"www"}
+          EOF
+          cat > www/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="ru"><head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <title>Nexus</title>
+          <style>
+          *{box-sizing:border-box;margin:0;padding:0}
+          body{font:15px system-ui,sans-serif;background:#0e1621;color:#fff;height:100vh;display:flex;flex-direction:column}
+          .bar{padding:14px 16px;background:#17212b;display:flex;align-items:center;gap:12px;font-weight:600}
+          .screen{flex:1;overflow:auto;padding:12px}
+          .hidden{display:none!important}
+          .row{padding:12px;border-bottom:1px solid #202b36;display:flex;gap:12px;align-items:center}
+          .av{width:46px;height:46px;border-radius:50%;background:#229ED9;display:flex;align-items:center;justify-content:center;font-weight:700;flex:0 0 auto}
+          .nm{font-weight:600}
+          .sub{color:#8ba1b4;font-size:13px}
+          .msg{max-width:80%;padding:8px 12px;border-radius:12px;margin:4px 0;background:#202b36;word-break:break-word}
+          .me{margin-left:auto;background:#2b5278}
+          .inp{padding:10px;border-top:1px solid #202b36;display:flex;gap:8px;background:#17212b}
+          .inp input{flex:1;padding:11px;border-radius:20px;border:none;background:#242f3d;color:#fff}
+          .inp button,.btn{padding:11px 16px;border-radius:20px;border:none;background:#229ED9;color:#fff;font-weight:600}
+          input,textarea{width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #2b3748;background:#0e1621;color:#fff}
+          .pad{padding:16px}
+          .tag{padding:2px 8px;border-radius:6px;background:#3a4a5c;font-size:12px}
+          h3{padding:12px 16px;color:#8ba1b4;font-size:13px}
+          </style></head>
+          <body>
+          <div id="login" class="screen pad">
+            <h2>Nexus</h2>
+            <p class="sub" style="margin:8px 0 16px">Введите ник — выдадим виртуальный номер</p>
+            <input id="nick" placeholder="Ник">
+            <input id="vnum" placeholder="Виртуальный номер (для поиска людей)">
+            <button class="btn" style="width:100%;margin-top:8px" onclick="login()">Получить номер и войти</button>
+            <p class="sub" style="margin-top:20px">Настройка сервера</p>
+            <input id="surl" placeholder="Supabase URL (https://xxx.supabase.co)">
+            <input id="skey" placeholder="anon public key">
+            <button class="btn" style="width:100%" onclick="saveCfg()">Сохранить сервер</button>
+          </div>
+          <div id="chat" class="hidden" style="display:flex;flex-direction:column;height:100vh">
+            <div class="bar"><button class="btn" onclick="back()">←</button><span id="title"></span></div>
+            <div id="list" class="screen"></div>
+          </div>
+          <div id="room" class="hidden" style="display:flex;flex-direction:column;height:100vh">
+            <div class="bar"><button class="btn" onclick="back()">←</button><span id="rtitle"></span></div>
+            <div id="msgs" class="screen"></div>
+            <div class="inp"><input id="text" placeholder="Сообщение" onkeydown="if(event.key=='Enter')send()"><button onclick="send()">➤</button></div>
+          </div>
+          <div id="adm" class="hidden" style="display:flex;flex-direction:column;height:100vh">
+            <div class="bar"><button class="btn" onclick="back()">←</button><span>Админка</span></div>
+            <div id="ul" class="screen"></div>
+          </div>
+          <script type="module">
+          let SB=null, ME=null, CUR=null;
+          const $=id=>document.getElementById(id);
+          const cfg=()=>JSON.parse(localStorage.getItem('nx')||'{}');
+          function saveCfg(){localStorage.setItem('nx',JSON.stringify({url:$('surl').value,key:$('skey').value}));location.reload()}
+          async function boot(){
+            const c=cfg();
+            if(c.url){$('surl').value=c.url;$('skey').value=c.key}
+            const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2');
+            SB=createClient(c.url,c.key);
+            const {data:s}=await SB.auth.getSession();
+            if(s.session){ME=JSON.parse(localStorage.getItem('nxu'));openChat()}
+            else $('login').classList.remove('hidden');
+          }
+          window.saveCfg=saveCfg;
+          async function login(){
+            const nick=$('nick').value.trim(); if(!nick)return;
+            const {data:u,error}=await SB.from('users').select('*').eq('nick',nick).maybeSingle();
+            if(error){alert('Ошибка: '+error.message);return}
+            if(u){ if(u.banned){alert('Аккаунт заблокирован');return} ME=u; }
+            else{
+              const vnum=$('vnum').value.trim()||('+7 '+(900+Math.floor(Math.random()*99))+' '+Math.floor(100+Math.random()*900)+'-'+Math.floor(10+Math.random()*89)+'-'+Math.floor(10+Math.random()*89));
+              const code=String(Math.floor(10000+Math.random()*89999));
+              const ins=await SB.from('users').insert({nick,vnum,code,is_admin:nick.toLowerCase()==='admin'}).select().single();
+              if(ins.error){alert('Ошибка: '+ins.error.message);return}
+              ME=ins.data; alert('Ваш виртуальный номер: '+vnum+'\nКод подтверждения: '+code);
+            }
+            localStorage.setItem('nxu',JSON.stringify(ME)); openChat();
+          }
+          window.login=login;
+          function openChat(){
+            $('login').classList.add('hidden'); $('chat').classList.remove('hidden');
+            $('title').textContent=ME.nick+' · '+ME.vnum;
+            loadUsers();
+          }
+          async function loadUsers(){
+            const {data}=await SB.from('users').select('*').neq('id',ME.id).order('nick');
+            $('list').innerHTML='';
+            (data||[]).forEach(u=>{
+              const d=document.createElement('div'); d.className='row';
+              d.innerHTML='<div class="av">'+u.nick[0].toUpperCase()+'</div><div><div class="nm">'+u.nick+'</div><div class="sub">'+u.vnum+'</div></div>';
+              d.onclick=()=>openRoom(u); $('list').appendChild(d);
+            });
+            if(ME.is_admin){const b=document.createElement('div');b.className='row';b.innerHTML='<div class="av">⚙</div><div class="nm">Админка</div>';b.onclick=openAdmin;$('list').appendChild(b)}
+          }
+          async function openRoom(u){
+            CUR=u; $('chat').classList.add('hidden'); $('room').classList.remove('hidden');
+            $('rtitle').textContent=u.nick; $('msgs').innerHTML='';
+            await loadMsgs();
+            SB.channel('room'+u.id).on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'chat_id=eq.'+u.id},p=>addMsg(p.new)).subscribe();
+          }
+          window.openRoom=openRoom;
+          async function loadMsgs(){
+            const {data}=await SB.from('messages').select('*').eq('chat_id',CUR.id).order('id');
+            (data||[]).forEach(addMsg);
+          }
+          function addMsg(m){
+            const d=document.createElement('div'); d.className='msg'+(m.sender_id===ME.id?' me':''); d.textContent=m.text;
+            $('msgs').appendChild(d); $('msgs').scrollTop=99999;
+          }
+          async function send(){
+            const t=$('text').value.trim(); if(!t)return; $('text').value='';
+            await SB.from('messages').insert({chat_id:CUR.id,sender_id:ME.id,text:t});
+          }
+          window.send=send;
+          async function openAdmin(){
+            $('chat').classList.add('hidden'); $('adm').classList.remove('hidden'); $('ul').innerHTML='';
+            const {data}=await SB.from('users').select('*').order('nick');
+            (data||[]).forEach(u=>{
+              const d=document.createElement('div'); d.className='row';
+              d.innerHTML='<div class="av">'+u.nick[0].toUpperCase()+'</div><div><div class="nm">'+u.nick+' <span class="tag">'+u.vnum+'</span></div><div class="sub">код: '+u.code+'</div></div><div style="margin-left:auto;display:flex;gap:6px"></div>';
+              const bar=d.querySelector('div:last-child');
+              const mk=(t,f)=>{const b=document.createElement('button');b.className='btn';b.textContent=t;b.onclick=f;bar.appendChild(b)};
+              mk(u.banned?'Разбан':'Бан',async()=>{await SB.from('users').update({banned:!u.banned}).eq('id',u.id);openAdmin()});
+              mk(u.is_admin?'Снять админа':'Сделать админом',async()=>{await SB.from('users').update({is_admin:!u.is_admin}).eq('id',u.id);openAdmin()});
+              mk('Код',async()=>{await navigator.clipboard.writeText(u.code);alert('Код скопирован')});
+              $('ul').appendChild(d);
+            });
+          }
+          window.openAdmin=openAdmin;
+          function back(){$('room').classList.add('hidden');$('adm').classList.add('hidden');$('chat').classList.remove('hidden')}
+          window.back=back;
+          boot();
+          </script>
+          </body></html>
+          EOF
+      - run: npm install
+      - run: npx cap add android
+      - run: npx cap sync android
+      - working-directory: android
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
